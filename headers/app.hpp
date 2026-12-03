@@ -1,11 +1,11 @@
-#include <cstdint>
+#include "types.hpp"
 #include <filesystem>
 #include <string>
 
 namespace fs = std::filesystem;
 
 typedef struct {
-  uint16_t port;
+  u16 port;
   fs::path dir;
   std::string buffer;
 } App;
