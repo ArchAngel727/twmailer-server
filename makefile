@@ -1,5 +1,4 @@
 # Makefile
-
 CXX := clang++
 
 TARGET := twmailer-server
@@ -26,7 +25,9 @@ CXXFLAGS := \
 	$(SANITIZER_FLAGS)
 
 LDFLAGS := $(SANITIZER_FLAGS)
-LDLIBS :=
+LDLIBS := \
+	-lldap \
+	-llber
 
 # App sources, objects, and dependency files
 SRCS := $(wildcard $(SRC_DIR)/*.cpp)
