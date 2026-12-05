@@ -1,7 +1,9 @@
+#pragma once
+
 #include <functional>
 #include <string>
 
-typedef struct {
+struct Command {
   std::string command;
   std::move_only_function<void(int)> callback;
-} Command;
+};

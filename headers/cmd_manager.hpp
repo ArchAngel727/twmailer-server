@@ -1,13 +1,18 @@
+#pragma once
+
 #include "../headers/app.hpp"
+#include "../headers/connection.hpp"
 #include <functional>
 #include <string>
 #include <unordered_map>
 
-class CmdManager {
-  std::unordered_map<std::string, std::move_only_function<bool(int, App &)>>
-      cmds;
+using Command = std::move_only_function<bool(Connection &, const App &) const>;
+
+struct CmdManager {
+private:
+  std::unordered_map<std::string, Command> cmds;
 
 public:
-  void register_command(std::string, std::move_only_function<bool(int, App &)>);
-  std::move_only_function<bool(int, App &)> *get_callback(std::string cmd);
+  void register_command(std::string, Command);
+  const Command *get_callback(std::string cmd) const;
 };

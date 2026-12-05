@@ -2,3 +2,4 @@ twmailer*
 build/
 *.pdf
 data/
+*.db

@@ -1,12 +1,16 @@
 #include "../headers/cmd_manager.hpp"
 #include "../headers/data_manager.hpp"
 #include "../headers/helper_fn.hpp"
+#include "../headers/ldap_handle.hpp"
+#include "../headers/sqlite_db.hpp"
+#include "../headers/thread_pool.hpp"
 #include <arpa/inet.h>
 #include <asm-generic/socket.h>
+#include <bits/types/sigset_t.h>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <csignal>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,21 +18,26 @@
 #include <format>
 #include <getopt.h>
 #include <iostream>
+#include <lber.h>
+#include <ldap.h>
+#include <memory>
 #include <netinet/in.h>
 #include <optional>
 #include <print>
 #include <ranges>
 #include <signal.h>
 #include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
 
-volatile sig_atomic_t is_running = 1;
+std::atomic<bool> is_running{true};
 
 int send_str(int fd, const std::string &str) {
   std::string out = str;
@@ -81,7 +90,7 @@ std::optional<App> read_args(int argc, char *argv[]) {
     return std::nullopt;
   }
 
-  uint16_t port = 0;
+  u16 port = 0;
   fs::path path;
   std::string buffer;
   buffer.reserve(4096);
@@ -99,7 +108,7 @@ std::optional<App> read_args(int argc, char *argv[]) {
     return std::nullopt;
   }
 
-  port = (uint16_t)*parsed_int;
+  port = static_cast<u16>(*parsed_int);
 
   // NOTE: Get cwd
   std::error_code ec;
@@ -112,10 +121,7 @@ std::optional<App> read_args(int argc, char *argv[]) {
 
   // NOTE: Create new app instance
   return App{
-      .port = port,
-      .dir = path,
-      .buffer = buffer,
-  };
+      .port = port, .dir = path, .buffer = buffer, .db_path = "./sessions.db"};
 }
 
 std::optional<std::string> recv_line(int fd, std::string &buffer) {
@@ -160,77 +166,80 @@ std::optional<std::string> recv_line(int fd, std::string &buffer) {
 }
 
 void register_cmds(CmdManager &cmd_manager) {
-  cmd_manager.register_command(std::string("send"), [](int fd, App &app) {
-    std::vector<std::string> lines;
-    std::string return_msg = "ERR";
+  cmd_manager.register_command(
+      std::string("send"), [](Connection &conn, const App &app) {
+        std::vector<std::string> lines;
+        std::string return_msg = "ERR";
 
-    while (auto str = recv_line(fd, app.buffer)) {
-      if (!str->empty()) {
-        if (*str == ".") {
-          break;
+        while (auto str = recv_line(conn.fd, conn.buffer)) {
+          if (!str->empty()) {
+            if (*str == ".") {
+              break;
+            }
+
+            trim_string(*str);
+            lines.push_back(std::move(*str));
+          }
         }
 
-        trim_string(*str);
-        lines.push_back(std::move(*str));
-      }
-    }
+        std::string message = lines | std::views::drop(3) |
+                              std::views::join_with('\n') |
+                              std::ranges::to<std::string>();
 
-    std::string message = lines | std::views::drop(3) |
-                          std::views::join_with('\n') |
-                          std::ranges::to<std::string>();
+        Mail mail = Mail{
+            .from = lines[0],
+            .to = lines[1],
+            .subject = lines[2],
+            .message = message,
+        };
 
-    Mail mail = Mail{
-        .from = lines[0],
-        .to = lines[1],
-        .subject = lines[2],
-        .message = message,
-    };
+        if (DataManager::write_mail(app.dir, mail)) {
+          return_msg = "OK";
+        }
 
-    if (DataManager::write_mail(app.dir, mail)) {
-      return_msg = "OK";
-    }
+        send_str(conn.fd, return_msg);
 
-    send_str(fd, return_msg);
+        return true;
+      });
 
-    return true;
-  });
+  cmd_manager.register_command(
+      std::string("list"), [](Connection &conn, const App &app) {
+        std::string user, response_msg = "ERR";
 
-  cmd_manager.register_command(std::string("list"), [](int fd, App &app) {
-    std::string user, response_msg = "ERR";
+        while (auto line = recv_line(conn.fd, conn.buffer)) {
+          if (!line->empty()) {
+            user = *line;
+            break;
+          }
+        }
 
-    while (auto line = recv_line(fd, app.buffer)) {
-      if (!line->empty()) {
-        user = *line;
-        break;
-      }
-    }
+        auto mails = DataManager::list_mail_for_user(app.dir, user);
 
-    auto mails = DataManager::list_mail_for_user(app.dir, user);
+        if (!mails.has_value()) {
+          send_str(conn.fd, response_msg);
+          return true;
+        }
 
-    if (!mails.has_value()) {
-      send_str(fd, response_msg);
-      return true;
-    }
+        response_msg = std::format("{}\n", mails->size());
 
-    response_msg = std::format("{}\n", mails->size());
+        for (auto [i, mail] : std::views::enumerate(*mails)) {
+          response_msg += std::format("{}: {}", i + 1, mail);
+        }
 
-    for (auto [i, mail] : std::views::enumerate(*mails)) {
-      response_msg += std::format("{}: {}", i + 1, mail);
-    }
+        std::println("Sending response: '{}'", response_msg);
 
-    std::println("Sending response: '{}'", response_msg);
+        send_str(conn.fd, response_msg);
 
-    send_str(fd, response_msg);
+        return true;
+      });
 
-    return true;
-  });
-
-  cmd_manager.register_command(std::string("read"), [](int fd, App &app) {
+  cmd_manager.register_command(std::string("read"), [](Connection &conn,
+                                                       const App &app) {
     size_t msg_number;
     std::string user, response_msg = "ERR";
     std::vector<std::string> lines;
 
-    while (auto line = recv_line(fd, app.buffer)) {
+    while (auto line = recv_line(conn.fd, conn.buffer)) {
       if (!line->empty()) {
         lines.push_back(std::move(*line));
 
@@ -244,7 +253,7 @@ void register_cmds(CmdManager &cmd_manager) {
 
     if (!parsed_int) {
       std::println(std::cerr, "Could not parse int");
-      send_str(fd, response_msg);
+      send_str(conn.fd, response_msg);
       return true;
     }
 
@@ -255,13 +264,13 @@ void register_cmds(CmdManager &cmd_manager) {
 
     if (!mails.has_value()) {
       std::println(std::cerr, "Could not get mails");
-      send_str(fd, response_msg);
+      send_str(conn.fd, response_msg);
       return true;
     }
 
     if (msg_number == 0 || msg_number > mails->size()) {
       std::println(std::cerr, "Invalid index: {}", msg_number);
-      send_str(fd, response_msg);
+      send_str(conn.fd, response_msg);
       return true;
     }
 
@@ -270,76 +279,106 @@ void register_cmds(CmdManager &cmd_manager) {
 
     if (!mail.has_value()) {
       std::println(std::cerr, "Invalid mail");
-      send_str(fd, response_msg);
+      send_str(conn.fd, response_msg);
       return true;
     }
 
     response_msg = *mail;
 
-    send_str(fd, response_msg);
+    send_str(conn.fd, response_msg);
 
     return true;
   });
 
-  cmd_manager.register_command(std::string("del"), [](int fd, App &app) {
-    size_t msg_number;
-    std::string user, response_msg = "ERR";
-    std::vector<std::string> lines;
+  cmd_manager.register_command(
+      std::string("del"), [](Connection &conn, const App &app) {
+        size_t msg_number;
+        std::string user, response_msg = "ERR";
+        std::vector<std::string> lines;
 
-    while (auto line = recv_line(fd, app.buffer)) {
-      if (!line->empty()) {
-        lines.push_back(std::move(*line));
+        while (auto line = recv_line(conn.fd, conn.buffer)) {
+          if (!line->empty()) {
+            lines.push_back(std::move(*line));
 
-        if (lines.size() >= 2) {
-          break;
+            if (lines.size() >= 2) {
+              break;
+            }
+          }
         }
-      }
-    }
 
-    auto parsed_int = parse_int(lines.at(1));
+        auto parsed_int = parse_int(lines.at(1));
 
-    if (!parsed_int) {
-      send_str(fd, "Err");
-      return true;
-    }
+        if (!parsed_int) {
+          send_str(conn.fd, "Err");
+          return true;
+        }
 
-    user = lines.at(0);
-    msg_number = static_cast<size_t>(*parsed_int);
+        user = lines.at(0);
+        msg_number = static_cast<size_t>(*parsed_int);
 
-    auto mails = DataManager::list_mail_for_user(app.dir, user);
+        auto mails = DataManager::list_mail_for_user(app.dir, user);
 
-    if (!mails.has_value()) {
-      std::println(std::cerr, "Could not get mails");
-      send_str(fd, response_msg);
-      return true;
-    }
+        if (!mails.has_value()) {
+          std::println(std::cerr, "Could not get mails");
+          send_str(conn.fd, response_msg);
+          return true;
+        }
 
-    if (msg_number == 0 || msg_number > mails->size()) {
-      std::println(std::cerr, "Invalid index: {}", msg_number);
-      send_str(fd, response_msg);
-      return true;
-    }
+        if (msg_number == 0 || msg_number > mails->size()) {
+          std::println(std::cerr, "Invalid index: {}", msg_number);
+          send_str(conn.fd, response_msg);
+          return true;
+        }
 
-    std::string mail_name = (*mails)[msg_number - 1];
+        std::string mail_name = (*mails)[msg_number - 1];
 
-    if (!DataManager::delete_mail(app.dir, user, mail_name)) {
-      send_str(fd, response_msg);
-      std::println(std::cerr, "Failed to delete mail {} for user {}", mail_name,
-                   user);
-      return true;
-    }
+        if (!DataManager::delete_mail(app.dir, user, mail_name)) {
+          send_str(conn.fd, response_msg);
+          std::println(std::cerr, "Failed to delete mail {} for user {}",
+                       mail_name, user);
+          return true;
+        }
 
-    std::println("Deleting message {} from user {}", msg_number, user);
+        std::println("Deleting message {} from user {}", msg_number, user);
 
-    send_str(fd, "OK");
+        send_str(conn.fd, "OK");
 
-    return true;
-  });
+        return true;
+      });
 
-  cmd_manager.register_command(std::string("quit"), [](int, App &) {
-    std::println("User disconnected");
-    return false;
-  });
+  cmd_manager.register_command(std::string("quit"),
+                               [](Connection &, const App &) {
+                                 std::println("User disconnected");
+                                 return false;
+                               });
+
+  cmd_manager.register_command(
+      std::string("login"), [](Connection &conn, const App &app) {
+        std::vector<std::string> lines;
+
+        while (auto line = recv_line(conn.fd, conn.buffer)) {
+          if (line->empty()) {
+            continue;
+          }
+
+          lines.push_back(std::move(*line));
+
+          if (lines.size() >= 2) {
+            break;
+          }
+        }
+
+        if (!check_credentials(lines[0], lines[1])) {
+          send_str(conn.fd, "ERR");
+        }
+
+        // TODO: create session and write it to the db
+        // auto db = thread_db(app.db_path).db;
+
+        send_str(conn.fd, "OK");
+
+        return true;
+      });
 }
 
 void signal_callback(int sig) {
@@ -389,23 +428,72 @@ int init_server(App &app) {
   return server_socket_fd;
 }
 
-int main(int argc, char *argv[]) {
-  auto app = read_args(argc, argv);
-  CmdManager cmd_manager;
+void handle_connection(Connection &conn, const CmdManager &cmd_manager,
+                       const App &app) {
+  while (auto line = recv_line(conn.fd, conn.buffer)) {
+    // NOTE: Get pointer to callback fn for given command
+    auto callback_ptr = cmd_manager.get_callback(*line);
 
-  // NOTE: Checking args and constructing app
-  if (!app.has_value()) {
-    std::println(stderr, "Invalid args");
-    return EXIT_FAILURE;
+    // NOTE: Check if ptr is valid
+    if (callback_ptr == nullptr) {
+      std::println(std::cerr, "Invalid function pointer for: {}", line.value());
+      send_str(conn.fd, "ERR");
+      continue;
+    }
+
+    // NOTE: Execute callback fn
+    if (!(*callback_ptr)(conn, app)) {
+      break;
+    }
+  }
+}
+
+bool check_db(App &app) {
+  SqliteDb test(app.db_path);
+
+  if (!test.db) {
+    std::println(stderr, "invalid db");
+    return false;
   }
 
+  return true;
+}
+
+int main(int argc, char *argv[]) {
+  i32 exit_code = EXIT_SUCCESS;
   // NOTE: Initialise SIG_INT and SIG_TERM handler
   init_sig_handler();
 
-  // NOTE: Register callback lambdas for each command
-  register_cmds(cmd_manager);
+  auto app = read_args(argc, argv);
+
+  // NOTE: Checking args and constructing app
+  if (!app.has_value()) {
+    std::println(stderr, "failed to setup app struct");
+    return EXIT_FAILURE;
+  }
+
+  // NOTE: Checking if the db is valid before starting the server
+
+  if (!check_db(*app)) {
+    return EXIT_FAILURE;
+  }
+
+  CmdManager cmd_manager;
+
+  // NOTE: Register signals for threads too
+  sigset_t sigs;
+  sigemptyset(&sigs);
+  sigaddset(&sigs, SIGINT);
+  sigaddset(&sigs, SIGTERM);
+
+  pthread_sigmask(SIG_BLOCK, &sigs, nullptr);
+  ThreadPool pool(12);
+  pthread_sigmask(SIG_UNBLOCK, &sigs, nullptr);
 
   std::println("Starting server...");
+
+  // NOTE: Register callback lambdas for each command
+  register_cmds(cmd_manager);
 
   // NOTE: Initialise server and get file descriptor
   int server_socket_fd = init_server(*app);
@@ -418,43 +506,42 @@ int main(int argc, char *argv[]) {
     int client_fd = accept(server_socket_fd, nullptr, nullptr);
 
     if (client_fd == -1) {
-      if (errno == EINTR) {
-        if (!is_running) {
-          break;
-        }
-
-        continue;
-      }
-
-      std::perror("client fd");
-      close(server_socket_fd);
-      return EXIT_FAILURE;
-    }
-
-    while (auto line = recv_line(client_fd, app->buffer)) {
-      // NOTE: Get pointer to callback fn for given command
-      auto callback_ptr = cmd_manager.get_callback(line.value());
-
-      // NOTE: Check if ptr is valid
-      if (callback_ptr == nullptr) {
-        std::println(std::cerr, "Invalid function pointer for: {}",
-                     line.value());
-        send_str(client_fd, "ERR");
-        continue;
-      }
-
-      // NOTE: Execute callback fn
-      if (!(*callback_ptr)(client_fd, *app)) {
+      if (!is_running) {
         break;
       }
+
+      switch (errno) {
+      case EINTR:
+      case ECONNABORTED:
+      case EPROTO:
+      case ENETDOWN:
+      case ENETUNREACH:
+      case EHOSTUNREACH:
+        continue;
+
+      case EMFILE:
+      case ENFILE:
+      case ENOBUFS:
+      case ENOMEM:
+        std::perror("retrying accept");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        continue;
+      }
+
+      std::perror("accept");
+      exit_code = EXIT_FAILURE;
+      break;
     }
 
-    // NOTE: Closing client connection
-    close(client_fd);
+    auto conn = std::make_unique<Connection>(client_fd);
+
+    pool.submit([conn = std::move(conn), &cmd_manager, &app = *app]() mutable {
+      handle_connection(*conn, cmd_manager, app);
+    });
   }
 
   // NOTE: Closing server socket
   close(server_socket_fd);
 
-  return EXIT_SUCCESS;
+  return exit_code;
 }

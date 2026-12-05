@@ -27,7 +27,8 @@ CXXFLAGS := \
 LDFLAGS := $(SANITIZER_FLAGS)
 LDLIBS := \
 	-lldap \
-	-llber
+	-llber \
+  -lsqlite3
 
 # App sources, objects, and dependency files
 SRCS := $(wildcard $(SRC_DIR)/*.cpp)
