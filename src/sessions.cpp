@@ -11,7 +11,7 @@ sqlite3_int64 to_db_time(Clock::time_point tp) {
       .count();
 }
 
-Clock::time_point from_db(sqlite3_int64 secs) {
+Clock::time_point time_from_db(sqlite3_int64 secs) {
   return Clock::time_point{std::chrono::seconds{secs}};
 }
 } // namespace
@@ -43,10 +43,10 @@ load(sqlite3 *db, const std::string &username) {
 
   Session s;
   s.username = username;
-  s.expires_at = from_db(sqlite3_column_int64(stmt.get(), 0));
+  s.expires_at = time_from_db(sqlite3_column_int64(stmt.get(), 0));
 
   if (sqlite3_column_type(stmt.get(), 1) != SQLITE_NULL) {
-    s.banned_at = from_db(sqlite3_column_int64(stmt.get(), 1));
+    s.banned_at = time_from_db(sqlite3_column_int64(stmt.get(), 1));
   }
 
   return s;

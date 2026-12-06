@@ -11,6 +11,18 @@ LDAPHandle::~LDAPHandle() {
   }
 }
 
+LDAPHandle &LDAPHandle::operator=(LDAPHandle &&other) noexcept {
+  if (this != &other) {
+    if (ldap) {
+      ldap_unbind_ext_s(ldap, nullptr, nullptr);
+    }
+
+    ldap = std::exchange(other.ldap, nullptr);
+  }
+
+  return *this;
+}
+
 bool LDAPHandle::init() {
   // NOTE: Initialise ldap
   int rc = ldap_initialize(&ldap, "ldap://ldap.technikum-wien.at");

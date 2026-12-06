@@ -16,17 +16,7 @@ public:
   LDAPHandle(LDAPHandle &&other) noexcept
       : ldap(std::exchange(other.ldap, nullptr)) {}
 
-  LDAPHandle &operator=(LDAPHandle &&other) noexcept {
-    if (this != &other) {
-      if (ldap) {
-        ldap_unbind_ext_s(ldap, nullptr, nullptr);
-      }
-
-      ldap = std::exchange(other.ldap, nullptr);
-    }
-
-    return *this;
-  }
+  LDAPHandle &operator=(LDAPHandle &&) noexcept;
 
   ~LDAPHandle();
   bool init();

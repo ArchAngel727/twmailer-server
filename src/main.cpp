@@ -2,6 +2,7 @@
 #include "../headers/data_manager.hpp"
 #include "../headers/helper_fn.hpp"
 #include "../headers/ldap_handle.hpp"
+#include "../headers/sessions.hpp"
 #include "../headers/sqlite_db.hpp"
 #include "../headers/thread_pool.hpp"
 #include <arpa/inet.h>
@@ -368,12 +369,58 @@ void register_cmds(CmdManager &cmd_manager) {
           }
         }
 
-        if (!check_credentials(lines[0], lines[1])) {
+        auto username = std::move(lines[0]);
+        auto password = std::move(lines[1]);
+        auto db = thread_db(app.db_path).db;
+
+        auto result = Sessions::load(db, username);
+
+        // NOTE:
+        // result - Use to check if database worked
+        // *result - Use to check if session was obtained from database
+        // **result - Session instance
+
+        // NOTE: Bad response
+        if (!result) {
           send_str(conn.fd, "ERR");
+          return true;
         }
 
-        // TODO: create session and write it to the db
-        // auto db = thread_db(app.db_path).db;
+        // NOTE: Check if session is vallid and if the expiery date is in the
+        // future
+        if (*result) {
+          const Session &old = **result;
+
+          // NOTE: Check if user is banned
+          if (old.banned_at &&
+              Clock::now() < *old.banned_at + std::chrono::minutes(1)) {
+            send_str(conn.fd, "ERR");
+            return true;
+          }
+        }
+
+        // NOTE: Credentails invalid
+        if (!check_credentials(username, password)) {
+          std::println("cred check fail");
+          send_str(conn.fd, "ERR");
+          return true;
+        }
+
+        Session s{
+            .username = std::move(username),
+            .expires_at = Clock::now() + std::chrono::minutes(30),
+            .banned_at = std::nullopt,
+        };
+
+        auto saved = Sessions::save(db, s);
+
+        if (!saved) {
+          std::println(std::cerr, "session save: {}", saved.error());
+          send_str(conn.fd, "ERR");
+          return true;
+        }
+
+        conn.session = std::move(s);
 
         send_str(conn.fd, "OK");
 
@@ -452,7 +499,7 @@ bool check_db(App &app) {
   SqliteDb test(app.db_path);
 
   if (!test.db) {
-    std::println(stderr, "invalid db");
+    std::println(std::cerr, "invalid db");
     return false;
   }
 
@@ -468,7 +515,7 @@ int main(int argc, char *argv[]) {
 
   // NOTE: Checking args and constructing app
   if (!app.has_value()) {
-    std::println(stderr, "failed to setup app struct");
+    std::println(std::cerr, "failed to setup app struct");
     return EXIT_FAILURE;
   }
 
