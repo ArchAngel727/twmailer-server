@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <asm-generic/socket.h>
 #include <bits/types/sigset_t.h>
+#include <bits/types/struct_timeval.h>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -148,7 +149,7 @@ std::optional<std::string> recv_line(i32 fd, std::string &buffer) {
     }
 
     if (n == -1) {
-      if (errno == EINTR) {
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
         if (is_running) {
           continue;
         }
@@ -565,6 +566,10 @@ int main(int argc, char *argv[]) {
   while (is_running) {
     // NOTE: Accept client connection
     int client_fd = accept(server_socket_fd, nullptr, nullptr);
+
+    // NOTE: Set client socket timeout to 1 second
+    timeval tv{1, 0};
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     if (client_fd == -1) {
       if (!is_running) {
