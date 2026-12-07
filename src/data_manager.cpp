@@ -128,7 +128,7 @@ std::optional<Mail> get_mail_deserialized(const fs::path &root,
   return deserialize_mail(*data);
 }
 
-bool write_mail(const fs::path &root, Mail &mail) {
+bool write_mail(const fs::path &root, const Mail &mail) {
   std::string filename = create_filename();
   std::string str = serialize_mail(mail);
   std::error_code ec;

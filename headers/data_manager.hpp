@@ -22,7 +22,7 @@ std::optional<Mail> get_mail_deserialized(const fs::path &, const std::string &,
 std::optional<std::string> get_mail_unserialized(const fs::path &,
                                                  const std::string &,
                                                  const std::string &);
-bool write_mail(const fs::path &, Mail &);
+bool write_mail(const fs::path &, const Mail &);
 bool delete_mail(const fs::path &root, const std::string &user,
                  const std::string &mail);
 
