@@ -4,6 +4,8 @@
 #include "../headers/clock.hpp"
 #include <sqlite3.h>
 
+// NOTE: Unique pointer that holds a sql statement and a pointer that frees it
+// once it goes out of scope
 using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 
 namespace SqliteHelpers {
