@@ -72,8 +72,15 @@ bool cmd_list(Connection &conn, const App &app) {
 
   response_msg = std::format("{}\n", mails->size());
 
-  for (auto [i, mail] : std::views::enumerate(*mails)) {
-    response_msg += std::format("{}: {}", i + 1, mail);
+  for (auto [i, mail_id] : std::views::enumerate(*mails)) {
+    auto mail = DataManager::get_mail_deserialized(app.dir, user, mail_id);
+
+    // TODO: handle error
+    if (!mail) {
+      continue;
+    }
+
+    response_msg += std::format("{}: {}", i + 1, mail->subject);
   }
 
   send_str(conn.fd, response_msg);
