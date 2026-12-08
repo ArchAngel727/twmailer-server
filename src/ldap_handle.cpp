@@ -55,7 +55,7 @@ bool check_credentials(const std::string username, const std::string password) {
       std::format("uid={},ou=people,dc=technikum-wien,dc=at", username);
 
   berval credentials;
-  credentials.bv_val = (char *)password.c_str();
+  credentials.bv_val = const_cast<char *>(password.c_str());
   credentials.bv_len = password.length();
   LDAPHandle handle;
 
@@ -68,8 +68,10 @@ bool check_credentials(const std::string username, const std::string password) {
                             &credentials, nullptr, nullptr, nullptr);
 
   if (rc != LDAP_SUCCESS) {
-    std::println(std::cerr, "ldap bind: {}", ldap_err2string(rc));
-    ldap_unbind_ext_s(handle.ldap, nullptr, nullptr);
+    if (rc != LDAP_INVALID_CREDENTIALS) {
+      std::println(std::cerr, "ldap bind: {}", ldap_err2string(rc));
+    }
+
     return false;
   }
 

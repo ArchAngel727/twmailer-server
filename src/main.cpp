@@ -1,9 +1,11 @@
 #include "../headers/cmd_manager.hpp"
 #include "../headers/data_manager.hpp"
 #include "../headers/helper_fn.hpp"
+#include "../headers/ips.hpp"
 #include "../headers/ldap_handle.hpp"
 #include "../headers/sessions.hpp"
 #include "../headers/sqlite_db.hpp"
+#include "../headers/sqlite_helpers.hpp"
 #include "../headers/thread_pool.hpp"
 #include <arpa/inet.h>
 #include <asm-generic/socket.h>
@@ -28,6 +30,7 @@
 #include <print>
 #include <ranges>
 #include <signal.h>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -123,7 +126,7 @@ std::optional<App> read_args(i32 argc, char *argv[]) {
 
   // NOTE: Create new app instance
   return App{
-      .port = port, .dir = path, .buffer = buffer, .db_path = "./sessions.db"};
+      .port = port, .dir = path, .buffer = buffer, .db_path = "./database.db"};
 }
 
 std::optional<std::string> recv_line(i32 fd, std::string &buffer) {
@@ -172,6 +175,7 @@ void register_cmds(CmdManager &cmd_manager) {
       std::string("send"), [](Connection &conn, const App &app) {
         std::vector<std::string> lines;
 
+        // NOTE: Check if user have a valid session
         if (!conn.session) {
           send_str(conn.fd, "ERR");
           return true;
@@ -192,8 +196,6 @@ void register_cmds(CmdManager &cmd_manager) {
                               std::views::join_with('\n') |
                               std::ranges::to<std::string>();
 
-        std::println("{}", lines);
-
         Mail mail{
             .from = conn.session->username,
             .to = std::move(lines[0]),
@@ -201,6 +203,7 @@ void register_cmds(CmdManager &cmd_manager) {
             .message = std::move(message),
         };
 
+        // NOTE: Write email to spool directory
         if (!DataManager::write_mail(app.dir, mail)) {
           send_str(conn.fd, "ERR");
           return true;
@@ -215,6 +218,7 @@ void register_cmds(CmdManager &cmd_manager) {
       std::string("list"), [](Connection &conn, const App &app) {
         std::string user, response_msg = "ERR";
 
+        // NOTE: Check if user have a valid session
         if (conn.session) {
           user = conn.session->username;
         } else {
@@ -224,7 +228,7 @@ void register_cmds(CmdManager &cmd_manager) {
 
         auto mails = DataManager::list_mail_for_user(app.dir, user);
 
-        if (!mails.has_value()) {
+        if (!mails) {
           send_str(conn.fd, response_msg);
           return true;
         }
@@ -246,6 +250,7 @@ void register_cmds(CmdManager &cmd_manager) {
     std::string user;
     std::vector<std::string> lines;
 
+    // NOTE: Check if user have a valid session
     if (conn.session) {
       user = conn.session->username;
     } else {
@@ -271,26 +276,30 @@ void register_cmds(CmdManager &cmd_manager) {
       return true;
     }
 
-    msg_number = static_cast<size_t>(*parsed_int);
+    msg_number = static_cast<u32>(*parsed_int);
 
     auto mails = DataManager::list_mail_for_user(app.dir, user);
 
-    if (!mails.has_value()) {
+    // NOTE: Check if email's were obtained
+    if (!mails) {
       std::println(std::cerr, "Could not get mails");
       send_str(conn.fd, "ERR");
       return true;
     }
 
+    // NOTE: Check if user input is valid
     if (msg_number == 0 || msg_number > mails->size()) {
       std::println(std::cerr, "Invalid index: {}", msg_number);
       send_str(conn.fd, "ERR");
       return true;
     }
 
+    // NOTE: Get email user selected
     std::string mail_name = (*mails)[msg_number - 1];
     auto mail = DataManager::get_mail_unserialized(app.dir, user, mail_name);
 
-    if (!mail.has_value()) {
+    // NOTE: Check if email was obtained
+    if (!mail) {
       std::println(std::cerr, "Invalid mail");
       send_str(conn.fd, "ERR");
       return true;
@@ -307,6 +316,7 @@ void register_cmds(CmdManager &cmd_manager) {
         std::string user, response_msg = "ERR";
         std::vector<std::string> lines;
 
+        // NOTE: Check if user have a valid session
         if (conn.session) {
           user = conn.session->username;
         } else {
@@ -331,11 +341,11 @@ void register_cmds(CmdManager &cmd_manager) {
           return true;
         }
 
-        msg_number = static_cast<size_t>(*parsed_int);
+        msg_number = static_cast<u32>(*parsed_int);
 
         auto mails = DataManager::list_mail_for_user(app.dir, user);
 
-        if (!mails.has_value()) {
+        if (!mails) {
           std::println(std::cerr, "Could not get mails");
           send_str(conn.fd, response_msg);
           return true;
@@ -362,10 +372,7 @@ void register_cmds(CmdManager &cmd_manager) {
       });
 
   cmd_manager.register_command(std::string("quit"),
-                               [](Connection &, const App &) {
-                                 std::println("User disconnected");
-                                 return false;
-                               });
+                               [](Connection &, const App &) { return false; });
 
   cmd_manager.register_command(
       std::string("login"), [](Connection &conn, const App &app) {
@@ -387,28 +394,28 @@ void register_cmds(CmdManager &cmd_manager) {
         auto password = std::move(lines[1]);
         auto db = thread_db(app.db_path).db;
 
-        auto result = Sessions::load(db, username);
+        // NOTE: Get ip from db to check login count and banned status
+        auto ip_result = Ips::get_login_attempts(db, conn.ip);
 
         // NOTE:
-        // result - Use to check if database worked
-        // *result - Use to check if session was obtained from database
-        // **result - Session instance
+        // ip_result - Use to check if database worked
+        // *ip_result - Use to check if ip was obtained from database
+        // **ip_result - ip struct instance
 
-        // NOTE: Bad response
-        if (!result) {
-          std::println(std::cerr, "session: {}", result.error());
+        // NOTE: Check if response was error
+        if (!ip_result) {
+          std::println(std::cerr, "ip: {}", ip_result.error());
           send_str(conn.fd, "ERR");
           return true;
         }
 
-        // NOTE: Check if session is vallid and if the expiery date is in the
-        // future
-        if (*result) {
-          const Session &old = **result;
+        // NOTE: Check if ip was found in db
+        if (*ip_result) {
+          const Ip &ip = **ip_result;
 
           // NOTE: Check if user is banned
-          if (old.banned_at &&
-              Clock::now() < *old.banned_at + std::chrono::minutes(1)) {
+          if (ip.banned_at &&
+              Clock::now() < *ip.banned_at + std::chrono::minutes(1)) {
             send_str(conn.fd, "ERR");
             return true;
           }
@@ -416,7 +423,43 @@ void register_cmds(CmdManager &cmd_manager) {
 
         // NOTE: Credentails invalid
         if (!check_credentials(username, password)) {
-          std::println("cred check fail");
+          // NOTE: If ip does not exist in db, create new one
+          Ip ip = ip_result->value_or(Ip{});
+
+          ip.failed_login_attempts += 1;
+
+          // NOTE: 3 or more failed login attempts
+          if (ip.failed_login_attempts >= 3) {
+            auto ban = Ips::ban_ip(db, conn.ip, Clock::now());
+
+            if (!ban) {
+              std::println(std::cerr, "ip ban: {}", ban.error());
+              send_str(conn.fd, "ERR");
+              return true;
+            }
+
+            ip.banned_at = Clock::now();
+            ip.failed_login_attempts = 0;
+          }
+
+          auto saved =
+              Ips::update_login_attempts(db, conn.ip, ip.failed_login_attempts);
+
+          if (!saved) {
+            std::println(std::cerr, "ip save: {}", saved.error());
+            send_str(conn.fd, "ERR");
+            return true;
+          }
+
+          send_str(conn.fd, "ERR");
+          return true;
+        }
+
+        // NOTE: Reset login attempts on sucessful login
+        auto saved = Ips::update_login_attempts(db, conn.ip, 0);
+
+        if (!saved) {
+          std::println(std::cerr, "ip save: {}", saved.error());
           send_str(conn.fd, "ERR");
           return true;
         }
@@ -424,10 +467,10 @@ void register_cmds(CmdManager &cmd_manager) {
         Session s{
             .username = std::move(username),
             .expires_at = Clock::now() + std::chrono::minutes(30),
-            .banned_at = std::nullopt,
         };
 
-        auto saved = Sessions::save(db, s);
+        // NOTE: Write session to db
+        saved = Sessions::save(db, s);
 
         if (!saved) {
           std::println(std::cerr, "session save: {}", saved.error());
@@ -523,6 +566,9 @@ bool check_db(App &app) {
 
 int main(int argc, char *argv[]) {
   i32 exit_code = EXIT_SUCCESS;
+
+  std::println("Starting server...");
+
   // NOTE: Initialise SIG_INT and SIG_TERM handler
   init_sig_handler();
 
@@ -534,13 +580,16 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  // NOTE: Checking if the db is valid before starting the server
-
-  if (!check_db(*app)) {
+  if (!check_db(*app)) { // NOTE: Checking if the db is valid
     return EXIT_FAILURE;
+  } else if (!SqliteHelpers::clean_db(*app)) { // NOTE: Trim table
+    std::println(std::cerr, "Failed to clean db");
   }
 
   CmdManager cmd_manager;
+
+  // NOTE: Register callback lambdas for each command
+  register_cmds(cmd_manager);
 
   // NOTE: Register signals for threads too
   sigset_t sigs;
@@ -552,11 +601,6 @@ int main(int argc, char *argv[]) {
   ThreadPool pool(12);
   pthread_sigmask(SIG_UNBLOCK, &sigs, nullptr);
 
-  std::println("Starting server...");
-
-  // NOTE: Register callback lambdas for each command
-  register_cmds(cmd_manager);
-
   // NOTE: Initialise server and get file descriptor
   int server_socket_fd = init_server(*app);
 
@@ -564,8 +608,12 @@ int main(int argc, char *argv[]) {
 
   // NOTE: This loop is where client connections spawn
   while (is_running) {
+    sockaddr_storage address{};
+    socklen_t address_len = sizeof(address);
+
     // NOTE: Accept client connection
-    int client_fd = accept(server_socket_fd, nullptr, nullptr);
+    int client_fd = accept(
+        server_socket_fd, reinterpret_cast<sockaddr *>(&address), &address_len);
 
     // NOTE: Set client socket timeout to 1 second
     timeval tv{1, 0};
@@ -599,7 +647,18 @@ int main(int argc, char *argv[]) {
       break;
     }
 
-    auto conn = std::make_unique<Connection>(client_fd);
+    char ip[INET6_ADDRSTRLEN] = {};
+
+    // NOTE: Extract the ip of the connecting client
+    if (address.ss_family == AF_INET) {
+      sockaddr_in *ipv4 = reinterpret_cast<sockaddr_in *>(&address);
+      inet_ntop(AF_INET, &ipv4->sin_addr, ip, sizeof(ip));
+    } else if (address.ss_family == AF_INET6) {
+      sockaddr_in6 *ipv6 = reinterpret_cast<sockaddr_in6 *>(&address);
+      inet_ntop(AF_INET6, &ipv6->sin6_addr, ip, sizeof(ip));
+    }
+
+    auto conn = std::make_unique<Connection>(client_fd, std::move(ip));
 
     pool.submit([conn = std::move(conn), &cmd_manager, &app = *app]() mutable {
       handle_connection(*conn, cmd_manager, app);

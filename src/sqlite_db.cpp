@@ -18,17 +18,29 @@ SqliteDb::SqliteDb(const std::string &path) {
   sqlite3_exec(db, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
   sqlite3_busy_timeout(db, 5000);
 
-  char sql[] = "CREATE TABLE IF NOT EXISTS Sessions("
-               "  username TEXT PRIMARY KEY,"
-               "  expires_at INTEGER NOT NULL,"
-               "  banned_at INTEGER"
-               ");";
+  constexpr const char *tables[] = {
+      "CREATE TABLE IF NOT EXISTS Sessions("
+      "  username TEXT PRIMARY KEY,"
+      "  expires_at INTEGER NOT NULL"
+      ");",
 
-  char *err = nullptr;
+      "CREATE TABLE IF NOT EXISTS Ips("
+      "  ip TEXT PRIMARY KEY,"
+      "  failed_attempts INTEGER NOT NULL DEFAULT 0,"
+      "  banned_at INTEGER"
+      ");"};
 
-  if (sqlite3_exec(db, sql, nullptr, nullptr, &err)) {
-    std::println(stderr, "sql create table: {}", err);
-    sqlite3_free(err);
+  // NOTE: Init db tables if they dont exist
+  for (const char *sql : tables) {
+    char *err = nullptr;
+
+    if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+      std::println(std::cerr, "sql create table: {}", err);
+      sqlite3_free(err);
+      sqlite3_close(db);
+      db = nullptr;
+      return;
+    }
   }
 }
 
