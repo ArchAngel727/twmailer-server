@@ -3,12 +3,9 @@
 #include "ip.hpp"
 #include "types.hpp"
 #include <expected>
-#include <memory>
 #include <optional>
 #include <sqlite3.h>
 #include <string>
-
-using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 
 namespace Ips {
 std::expected<std::optional<Ip>, std::string>
