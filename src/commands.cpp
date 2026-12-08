@@ -176,7 +176,7 @@ bool cmd_del(Connection &conn, const App &app) {
     }
   }
 
-  auto parsed_int = parse_int(lines.at(1));
+  auto parsed_int = parse_int(lines.at(0));
 
   if (!parsed_int) {
     send_str(conn.fd, "Err");
