@@ -81,7 +81,7 @@ bool cmd_list(Connection &conn, const App &app) {
       continue;
     }
 
-    response_msg += std::format("{}: {}", i + 1, std::move(mail->subject));
+    response_msg += std::format("{}: {}\n", i + 1, std::move(mail->subject));
   }
 
   send_str(conn.fd, response_msg);
