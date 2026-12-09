@@ -6,9 +6,9 @@
 
 namespace fs = std::filesystem;
 
-typedef struct {
+struct App {
   u16 port;
   fs::path dir;
   std::string buffer;
   std::string db_path;
-} App;
+};

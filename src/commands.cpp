@@ -75,12 +75,13 @@ bool cmd_list(Connection &conn, const App &app) {
   for (auto [i, mail_id] : std::views::enumerate(*mails)) {
     auto mail = DataManager::get_mail_deserialized(app.dir, user, mail_id);
 
-    // TODO: handle error
+    // NOTE: If mail was not obtained display it as corrupted
     if (!mail) {
+      response_msg += std::format("{}: <corrupted>", i);
       continue;
     }
 
-    response_msg += std::format("{}: {}", i + 1, mail->subject);
+    response_msg += std::format("{}: {}", i + 1, std::move(mail->subject));
   }
 
   send_str(conn.fd, response_msg);

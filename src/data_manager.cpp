@@ -72,9 +72,9 @@ std::optional<Mail> deserialize_mail(const std::string &str) {
                  std::ranges::to<std::string>();
 
   return Mail{
-      .from = lines[0],
-      .to = lines[1],
-      .subject = lines[2],
+      .from = std::move(lines[0]),
+      .to = std::move(lines[1]),
+      .subject = std::move(lines[2]),
       .message = message,
   };
 }

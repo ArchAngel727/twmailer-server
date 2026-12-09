@@ -7,12 +7,12 @@
 
 namespace fs = std::filesystem;
 
-typedef struct {
+struct Mail {
   std::string from;
   std::string to;
   std::string subject;
   std::string message;
-} Mail;
+};
 
 namespace DataManager {
 bool init_dir(const fs::path &);
