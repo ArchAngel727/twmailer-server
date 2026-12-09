@@ -30,7 +30,7 @@ bool cmd_send(Connection &conn, const App &app) {
     }
   }
 
-  std::string message = lines | std::views::drop(3) |
+  std::string message = lines | std::views::drop(2) |
                         std::views::join_with('\n') |
                         std::ranges::to<std::string>();
 
